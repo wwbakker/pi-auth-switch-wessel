@@ -8,6 +8,7 @@ import {
   listProfiles,
   listProfileSummaries,
   profileExists,
+  getActiveProfile,
   getProviders,
   getProfilePath,
   getProfileCompletions,
@@ -17,10 +18,19 @@ function formatProviders(providers: string[]): string {
   return providers.length > 0 ? providers.join(", ") : "empty"
 }
 
-async function switchToProfile(name: string, ctx: ExtensionContext): Promise<void> {
+function emitAuthProfileChanged(
+  pi: ExtensionAPI,
+  name: string | null,
+  providers: string[]
+): void {
+  pi.events.emit("auth-profile:changed", { name, providers })
+}
+
+async function switchToProfile(name: string, ctx: ExtensionContext, pi: ExtensionAPI): Promise<void> {
   try {
     const authStorage = ctx.modelRegistry.authStorage
     const providers = switchProfile(name, authStorage)
+    emitAuthProfileChanged(pi, name, providers)
     ctx.ui.notify(
       `🔄 Switched to profile "${name}" (${formatProviders(providers)})`,
       "info"
@@ -30,7 +40,7 @@ async function switchToProfile(name: string, ctx: ExtensionContext): Promise<voi
   }
 }
 
-async function showAuthSelector(ctx: ExtensionContext): Promise<void> {
+async function showAuthSelector(ctx: ExtensionContext, pi: ExtensionAPI): Promise<void> {
   const profiles = listProfileSummaries()
 
   if (profiles.length === 0) {
@@ -82,7 +92,7 @@ async function showAuthSelector(ctx: ExtensionContext): Promise<void> {
     return
   }
 
-  await switchToProfile(selectedProfile, ctx)
+  await switchToProfile(selectedProfile, ctx, pi)
 }
 
 export default function (pi: ExtensionAPI) {
@@ -127,7 +137,7 @@ export default function (pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       const name = args?.trim()
       if (!name) {
-        await showAuthSelector(ctx)
+        await showAuthSelector(ctx, pi)
         return
       }
 
@@ -140,7 +150,7 @@ export default function (pi: ExtensionAPI) {
         return
       }
 
-      await switchToProfile(name, ctx)
+      await switchToProfile(name, ctx, pi)
     },
   })
 
@@ -193,7 +203,11 @@ export default function (pi: ExtensionAPI) {
       }
 
       try {
+        const wasActive = getActiveProfile() === name
         deleteProfile(name)
+        if (wasActive) {
+          emitAuthProfileChanged(pi, null, [])
+        }
         ctx.ui.notify(`🗑️ Deleted profile "${name}"`, "info")
       } catch (err: any) {
         ctx.ui.notify(`Failed to delete profile: ${err.message}`, "error")

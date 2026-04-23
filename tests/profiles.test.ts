@@ -355,4 +355,23 @@ describe("deleteProfile", () => {
     expect(existsSync(join(AGENT_DIR, "auth.json"))).toBe(true)
     expect(existsSync(join(AGENT_DIR, "auth.json.personal"))).toBe(true)
   })
+
+  it("clears the active profile marker when deleting the active profile", () => {
+    writeFileSync(join(AGENT_DIR, "auth.json.work"), "{}")
+    setActiveProfile("work")
+
+    deleteProfile("work")
+
+    expect(getActiveProfile()).toBe(null)
+  })
+
+  it("keeps the active profile marker when deleting a different profile", () => {
+    writeFileSync(join(AGENT_DIR, "auth.json.work"), "{}")
+    writeFileSync(join(AGENT_DIR, "auth.json.personal"), "{}")
+    setActiveProfile("personal")
+
+    deleteProfile("work")
+
+    expect(getActiveProfile()).toBe("personal")
+  })
 })

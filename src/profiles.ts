@@ -147,4 +147,8 @@ export function deleteProfile(name: string): void {
     throw new Error(`Profile "${name}" not found.`)
   }
   unlinkSync(path)
+
+  if (getActiveProfile() === name) {
+    setActiveProfile(null)
+  }
 }
