@@ -1,0 +1,33 @@
+{
+  "name": "pi-auth-profiles",
+  "version": "0.1.2",
+  "description": "Auth profile switching for pi — save and switch between named credential profiles via slash commands",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "auth",
+    "profiles",
+    "credentials"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./extensions"
+    ]
+  },
+  "peerDependencies": {
+    "@mariozechner/pi-coding-agent": "*",
+    "@mariozechner/pi-tui": "*",
+    "@sinclair/typebox": "*"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0",
+    "@types/node": "^20.0.0",
+    "vitest": "^1.6.0"
+  }
+}
