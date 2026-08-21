@@ -1,6 +1,6 @@
-import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent"
-import { DynamicBorder } from "@mariozechner/pi-coding-agent"
-import { Container, type SelectItem, SelectList, Text } from "@mariozechner/pi-tui"
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent"
+import { DynamicBorder } from "@earendil-works/pi-coding-agent"
+import { Container, type SelectItem, SelectList, Text } from "@earendil-works/pi-tui"
 import {
   saveProfile,
   switchProfile,
@@ -26,25 +26,47 @@ function emitAuthProfileChanged(
   pi.events.emit("auth-profile:changed", { name, providers })
 }
 
-async function switchToProfile(name: string, ctx: ExtensionContext, pi: ExtensionAPI): Promise<void> {
+async function switchToProfile(
+  name: string,
+  ctx: ExtensionCommandContext,
+  pi: ExtensionAPI
+): Promise<void> {
   try {
-    const authStorage = ctx.modelRegistry.authStorage
-    const providers = switchProfile(name, authStorage)
+    // pi no longer exposes AuthStorage to extensions; ModelRegistry is the
+    // supported handle for re-resolving credentials after auth.json changes.
+    const providers = await switchProfile(name, ctx.modelRegistry)
     emitAuthProfileChanged(pi, name, providers)
     ctx.ui.notify(
       `🔄 Switched to profile "${name}" (${formatProviders(providers)})`,
       "info"
     )
-  } catch (err: any) {
-    ctx.ui.notify(`Failed to switch profile: ${err.message}`, "error")
+
+    const currentProvider = ctx.model?.provider
+    if (currentProvider && !providers.includes(currentProvider)) {
+      ctx.ui.notify(
+        `Current model uses "${currentProvider}", which this profile has no credentials for. Use /model to pick another model.`,
+        "warning"
+      )
+    }
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err)
+    ctx.ui.notify(`Failed to switch profile: ${message}`, "error")
   }
 }
 
-async function showAuthSelector(ctx: ExtensionContext, pi: ExtensionAPI): Promise<void> {
+async function showAuthSelector(ctx: ExtensionCommandContext, pi: ExtensionAPI): Promise<void> {
   const profiles = listProfileSummaries()
 
   if (profiles.length === 0) {
     ctx.ui.notify("No profiles saved. Use /auth-save <name> first.", "info")
+    return
+  }
+
+  if (ctx.mode !== "tui") {
+    ctx.ui.notify(
+      `Usage: /auth-switch <name>. Available: ${profiles.map((p) => p.name).join(", ")}`,
+      "info"
+    )
     return
   }
 
@@ -121,11 +143,12 @@ export default function (pi: ExtensionAPI) {
         saveProfile(name)
         const providers = getProviders(getProfilePath(name))
         ctx.ui.notify(
-          `✅ Saved profile "${name}" (${providers.join(", ") || "empty"})`,
+          `✅ Saved profile "${name}" (${formatProviders(providers)})`,
           "info"
         )
-      } catch (err: any) {
-        ctx.ui.notify(`Failed to save profile: ${err.message}`, "error")
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err)
+        ctx.ui.notify(`Failed to save profile: ${message}`, "error")
       }
     },
   })
@@ -209,8 +232,9 @@ export default function (pi: ExtensionAPI) {
           emitAuthProfileChanged(pi, null, [])
         }
         ctx.ui.notify(`🗑️ Deleted profile "${name}"`, "info")
-      } catch (err: any) {
-        ctx.ui.notify(`Failed to delete profile: ${err.message}`, "error")
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err)
+        ctx.ui.notify(`Failed to delete profile: ${message}`, "error")
       }
     },
   })

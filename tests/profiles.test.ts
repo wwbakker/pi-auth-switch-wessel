@@ -10,13 +10,13 @@ import {
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 
-// We test the core functions by pointing PI_DIR at a temp directory.
+// We test the core functions by pointing PI_CODING_AGENT_DIR at a temp directory.
 // Import after setting env so getAuthDir() picks it up.
 const TEST_DIR = join(tmpdir(), "pi-auth-profiles-test-" + Date.now())
 const AGENT_DIR = join(TEST_DIR, "agent")
 
 // Must set before importing the module
-process.env.PI_DIR = TEST_DIR
+process.env.PI_CODING_AGENT_DIR = AGENT_DIR
 
 import {
   getAuthDir,
@@ -54,15 +54,24 @@ function writeAuth(data: object) {
   writeFileSync(join(AGENT_DIR, "auth.json"), JSON.stringify(data, null, 2))
 }
 
-/** Minimal mock of AuthStorage.reload() */
-function createMockAuthStorage() {
-  let reloadCount = 0
+/** Minimal mock of the ModelRegistry refresh used after an auth swap */
+function createMockRegistry() {
+  let refreshCount = 0
+  const optionsSeen: (
+    | { allowNetwork?: boolean }
+    | undefined
+  )[] = []
   return {
-    reload() {
-      reloadCount++
+    async refresh(options?: { allowNetwork?: boolean }): Promise<unknown> {
+      refreshCount++
+      optionsSeen.push(options)
+      return { aborted: false, errors: new Map() }
     },
-    get reloadCallCount() {
-      return reloadCount
+    get refreshCallCount(): number {
+      return refreshCount
+    },
+    get refreshOptions(): ({ allowNetwork?: boolean } | undefined)[] {
+      return optionsSeen
     },
   }
 }
@@ -79,7 +88,7 @@ afterAll(() => {
 })
 
 describe("getAuthDir / getAuthPath / getProfilePath", () => {
-  it("resolves auth dir from PI_DIR", () => {
+  it("resolves auth dir from PI_CODING_AGENT_DIR", () => {
     expect(getAuthDir()).toBe(AGENT_DIR)
   })
 
@@ -237,15 +246,15 @@ describe("saveProfile", () => {
 })
 
 describe("switchProfile", () => {
-  it("copies profile to auth.json and calls reload", () => {
+  it("copies profile to auth.json and refreshes the registry", async () => {
     // Save a different profile first
     writeFileSync(
       join(AGENT_DIR, "auth.json.openai"),
       JSON.stringify(SAMPLE_AUTH_OPENAI)
     )
-    const mock = createMockAuthStorage()
+    const mock = createMockRegistry()
 
-    const providers = switchProfile("openai", mock)
+    const providers = await switchProfile("openai", mock)
 
     // auth.json should now contain the openai profile
     const active = JSON.parse(
@@ -253,26 +262,33 @@ describe("switchProfile", () => {
     )
     expect(active).toEqual(SAMPLE_AUTH_OPENAI)
     expect(providers).toEqual(["openai"])
-    expect(mock.reloadCallCount).toBe(1)
+    expect(mock.refreshCallCount).toBe(1)
+    expect(mock.refreshOptions).toEqual([{ allowNetwork: false }])
   })
 
-  it("sets file permissions to 0600 on auth.json", () => {
+  it("sets file permissions to 0600 on auth.json", async () => {
     writeFileSync(join(AGENT_DIR, "auth.json.work"), "{}")
-    const mock = createMockAuthStorage()
-    switchProfile("work", mock)
+    const mock = createMockRegistry()
+    await switchProfile("work", mock)
     const mode = statSync(join(AGENT_DIR, "auth.json")).mode & 0o777
     expect(mode).toBe(0o600)
   })
 
-  it("throws when profile does not exist", () => {
-    const mock = createMockAuthStorage()
-    expect(() => switchProfile("nonexistent", mock)).toThrow(
-      'Profile "nonexistent" not found'
-    )
-    expect(mock.reloadCallCount).toBe(0)
+  it("leaves no temp files behind", async () => {
+    writeFileSync(join(AGENT_DIR, "auth.json.work"), "{}")
+    await switchProfile("work", createMockRegistry())
+    expect(listProfiles()).toEqual(["work"])
   })
 
-  it("preserves original auth.json when switching back", () => {
+  it("throws when profile does not exist", async () => {
+    const mock = createMockRegistry()
+    await expect(switchProfile("nonexistent", mock)).rejects.toThrow(
+      'Profile "nonexistent" not found'
+    )
+    expect(mock.refreshCallCount).toBe(0)
+  })
+
+  it("preserves original auth.json when switching back", async () => {
     // Save current as "original"
     saveProfile("original")
 
@@ -281,16 +297,16 @@ describe("switchProfile", () => {
       join(AGENT_DIR, "auth.json.other"),
       JSON.stringify(SAMPLE_AUTH_OPENAI)
     )
-    const mock = createMockAuthStorage()
-    switchProfile("other", mock)
+    const mock = createMockRegistry()
+    await switchProfile("other", mock)
 
     // Switch back
-    switchProfile("original", mock)
+    await switchProfile("original", mock)
     const restored = JSON.parse(
       readFileSync(join(AGENT_DIR, "auth.json"), "utf-8")
     )
     expect(restored).toEqual(SAMPLE_AUTH)
-    expect(mock.reloadCallCount).toBe(2)
+    expect(mock.refreshCallCount).toBe(2)
   })
 })
 
@@ -318,19 +334,19 @@ describe("getActiveProfile / setActiveProfile", () => {
 })
 
 describe("switchProfile sets active profile", () => {
-  it("records active profile name on switch", () => {
+  it("records active profile name on switch", async () => {
     writeFileSync(join(AGENT_DIR, "auth.json.work"), JSON.stringify(SAMPLE_AUTH))
-    const mock = createMockAuthStorage()
-    switchProfile("work", mock)
+    const mock = createMockRegistry()
+    await switchProfile("work", mock)
     expect(getActiveProfile()).toBe("work")
   })
 
-  it("updates active profile on subsequent switch", () => {
+  it("updates active profile on subsequent switch", async () => {
     writeFileSync(join(AGENT_DIR, "auth.json.work"), JSON.stringify(SAMPLE_AUTH))
     writeFileSync(join(AGENT_DIR, "auth.json.personal"), JSON.stringify(SAMPLE_AUTH_OPENAI))
-    const mock = createMockAuthStorage()
-    switchProfile("work", mock)
-    switchProfile("personal", mock)
+    const mock = createMockRegistry()
+    await switchProfile("work", mock)
+    await switchProfile("personal", mock)
     expect(getActiveProfile()).toBe("personal")
   })
 })

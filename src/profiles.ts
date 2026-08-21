@@ -1,11 +1,34 @@
-import { existsSync, copyFileSync, chmodSync, unlinkSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  copyFileSync,
+  chmodSync,
+  renameSync,
+  unlinkSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
-import type { AutocompleteItem } from "@mariozechner/pi-tui"
+import type { AutocompleteItem } from "@earendil-works/pi-tui"
 
 export interface ProfileSummary {
   name: string
   providers: string[]
   isActive: boolean
+}
+
+/**
+ * Minimal view of pi's ModelRegistry: everything this extension needs after
+ * replacing auth.json is a credential/model refresh.
+ *
+ * `AuthStorage` itself is no longer reachable from `ExtensionContext` (pi
+ * exposes the synchronous `ModelRegistry` facade instead), and it reloads
+ * auth.json on its own whenever the file revision changes. What still needs an
+ * explicit nudge is the composed provider/availability snapshot.
+ */
+export interface CredentialRefresher {
+  refresh(options?: { allowNetwork?: boolean }): Promise<unknown>
 }
 
 const AUTH_FILENAME = "auth.json"
@@ -14,11 +37,15 @@ const ACTIVE_PROFILE_FILE = ".auth-profile"
 
 /**
  * Resolve the pi agent directory (~/.pi/agent/).
- * Uses the same env/default logic as pi core.
+ * Mirrors `getAgentDir()` in pi core: PI_CODING_AGENT_DIR wins, otherwise
+ * ~/.pi/agent.
  */
 export function getAuthDir(): string {
-  const piDir = process.env.PI_DIR || join(process.env.HOME || "~", ".pi")
-  return join(piDir, "agent")
+  const envDir = process.env.PI_CODING_AGENT_DIR
+  if (envDir) {
+    return envDir.startsWith("~") ? join(homedir(), envDir.slice(1)) : envDir
+  }
+  return join(homedir(), ".pi", "agent")
 }
 
 /** Absolute path to the active auth.json */
@@ -121,22 +148,30 @@ export function saveProfile(name: string): void {
 }
 
 /**
- * Copy a named profile to auth.json and reload the AuthStorage cache.
+ * Copy a named profile over auth.json and refresh pi's model/auth snapshot.
+ * The copy goes through a temp file + rename so readers never observe a
+ * half-written auth.json.
  * Returns the providers found in the switched profile.
  */
-export function switchProfile(
+export async function switchProfile(
   name: string,
-  authStorage: { reload(): void }
-): string[] {
+  registry: CredentialRefresher
+): Promise<string[]> {
   const src = getProfilePath(name)
   if (!existsSync(src)) {
     throw new Error(`Profile "${name}" not found.`)
   }
   const dest = getAuthPath()
-  copyFileSync(src, dest)
-  chmodSync(dest, 0o600)
+  const tmp = `${dest}.switch-${process.pid}-${Date.now()}`
+  copyFileSync(src, tmp)
+  chmodSync(tmp, 0o600)
+  renameSync(tmp, dest)
   setActiveProfile(name)
-  authStorage.reload()
+
+  // Recompose providers and re-check availability against the new credentials.
+  // No network: the catalog is unchanged, only the auth state is.
+  await registry.refresh({ allowNetwork: false })
+
   return getProviders(dest)
 }
 
