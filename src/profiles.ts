@@ -34,6 +34,8 @@ export interface CredentialRefresher {
 const AUTH_FILENAME = "auth.json"
 const PROFILE_PREFIX = `${AUTH_FILENAME}.`
 const ACTIVE_PROFILE_FILE = ".auth-profile"
+/** Transient files written by switchProfile(); never valid profile names. */
+const TEMP_SUFFIX_PATTERN = /^switch-\d+-\d+$/
 
 /**
  * Resolve the pi agent directory (~/.pi/agent/).
@@ -74,6 +76,7 @@ export function listProfiles(): string[] {
   return readdirSync(dir)
     .filter((f) => f.startsWith(PROFILE_PREFIX) && f.length > PROFILE_PREFIX.length)
     .map((f) => f.slice(PROFILE_PREFIX.length))
+    .filter((name) => !TEMP_SUFFIX_PATTERN.test(name))
     .sort()
 }
 

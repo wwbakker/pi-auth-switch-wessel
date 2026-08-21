@@ -1,6 +1,6 @@
 {
   "name": "pi-auth-profiles",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Auth profile switching for pi — save and switch between named credential profiles via slash commands",
   "keywords": [
     "pi-package",
