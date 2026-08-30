@@ -85,7 +85,7 @@ Resolution order for a directory:
 3. the default profile,
 4. otherwise: leave the current credentials alone.
 
-The extension also remembers which model you were using under each profile and restores it on switch-back, provided the model is still in the catalog.
+The extension also remembers which model you were using under each profile and restores it when switching back and when starting a *fresh* session, provided the model is still in the catalog. Resumed and forked sessions keep the model stored in the session file — the remembered model never overrides it; you only get a warning when that model's provider has no credentials under the profile now in effect.
 
 ## How it works
 

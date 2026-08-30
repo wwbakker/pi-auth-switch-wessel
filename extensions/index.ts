@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionStartEvent } from "@earendil-works/pi-coding-agent"
 import { DynamicBorder } from "@earendil-works/pi-coding-agent"
 import { Container, type SelectItem, SelectList, Text } from "@earendil-works/pi-tui"
 import {
@@ -57,6 +57,9 @@ function rememberOutgoingModel(ctx: ExtensionContext): void {
 /**
  * Restore the model remembered for a profile, if it is still in the catalog.
  * Returns the model id when it was applied.
+ *
+ * Only used for fresh sessions and explicit switches: a resumed or forked
+ * session brings its own model from the session file, and that always wins.
  */
 async function restoreModelForProfile(
   name: string,
@@ -203,8 +206,17 @@ async function showAuthSelector(ctx: ExtensionCommandContext, pi: ExtensionAPI):
 /**
  * Apply the profile this directory should use. Runs on every session start and
  * is deliberately quiet when there is nothing to do.
+ *
+ * Resumed and forked sessions carry their own model from the session file, so
+ * for those the remembered per-profile model is never applied — only a warning
+ * when the session model's provider has no credentials under the new profile.
  */
-async function applyProfileForCwd(ctx: ExtensionContext, pi: ExtensionAPI): Promise<void> {
+async function applyProfileForCwd(
+  ctx: ExtensionContext,
+  pi: ExtensionAPI,
+  reason: SessionStartEvent["reason"]
+): Promise<void> {
+  const mayRestoreModel = reason !== "resume" && reason !== "fork"
   const resolved = resolveProfileForPath(ctx.cwd)
   const target = resolved.profile
   if (!target) return
@@ -220,7 +232,7 @@ async function applyProfileForCwd(ctx: ExtensionContext, pi: ExtensionAPI): Prom
   // The active-profile marker records what is currently in auth.json, so a
   // matching marker means there is nothing to switch.
   if (getActiveProfile() === target) {
-    await restoreModelForProfile(target, ctx, pi)
+    if (mayRestoreModel) await restoreModelForProfile(target, ctx, pi)
     return
   }
 
@@ -228,9 +240,22 @@ async function applyProfileForCwd(ctx: ExtensionContext, pi: ExtensionAPI): Prom
     rememberOutgoingModel(ctx)
     const providers = await switchProfile(target, ctx.modelRegistry)
     emitAuthProfileChanged(pi, target, providers)
-    const reason = resolved.source === "default" ? "default" : "this directory"
-    ctx.ui.notify(`🔄 Auth profile "${target}" (${reason}): ${formatProviders(providers)}`, "info")
-    await restoreModelForProfile(target, ctx, pi)
+    const scope = resolved.source === "default" ? "default" : "this directory"
+    ctx.ui.notify(`🔄 Auth profile "${target}" (${scope}): ${formatProviders(providers)}`, "info")
+
+    if (mayRestoreModel) {
+      const restored = await restoreModelForProfile(target, ctx, pi)
+      if (restored) ctx.ui.notify(`Model restored to ${restored}`, "info")
+      return
+    }
+
+    const currentProvider = ctx.model?.provider
+    if (currentProvider && !providers.includes(currentProvider)) {
+      ctx.ui.notify(
+        `Current model uses "${currentProvider}", which this profile has no credentials for. Use /model to pick another model.`,
+        "warning"
+      )
+    }
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err)
     ctx.ui.notify(`Failed to apply auth profile "${target}": ${message}`, "error")
@@ -239,8 +264,8 @@ async function applyProfileForCwd(ctx: ExtensionContext, pi: ExtensionAPI): Prom
 
 export default function (pi: ExtensionAPI) {
   // ── Startup: use the profile this directory was last switched to ──
-  pi.on("session_start", async (_event, ctx) => {
-    await applyProfileForCwd(ctx, pi)
+  pi.on("session_start", async (event, ctx) => {
+    await applyProfileForCwd(ctx, pi, event.reason)
   })
 
   // ── /auth-save <name> ─────────────────────────────────────────────

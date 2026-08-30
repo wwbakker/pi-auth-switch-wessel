@@ -90,9 +90,9 @@ function createHarness(options: { cwd?: string; model?: FakeModel; catalog?: Fak
       return model
     },
     run: (name: string, args = ""): Promise<void> => commands[name].handler(args, ctx),
-    startSession: async (): Promise<void> => {
+    startSession: async (reason = "startup"): Promise<void> => {
       for (const handler of sessionStartHandlers) {
-        await handler({ type: "session_start", reason: "startup" }, ctx)
+        await handler({ type: "session_start", reason }, ctx)
       }
     },
     messages: (): string[] => notifications.map((n) => n.message),
@@ -203,6 +203,52 @@ describe("session_start", () => {
     await harness.startSession()
 
     expect(harness.model).toEqual({ provider: "openai", id: "gpt-5" })
+  })
+
+  it("keeps the session model when resuming, even if a different one is remembered", async () => {
+    // Regression: resuming must not clobber the model persisted in the session
+    // file with the (possibly stale) model remembered for the profile.
+    setDefaultProfile("personal")
+    rememberProfileModel("personal", { provider: "openai", id: "gpt-5" })
+    const harness = createHarness({
+      model: { provider: "moonshot", id: "kimi-k2" },
+      catalog: [
+        { provider: "openai", id: "gpt-5" },
+        { provider: "moonshot", id: "kimi-k2" },
+      ],
+    })
+
+    await harness.startSession("resume")
+
+    expect(harness.model).toEqual({ provider: "moonshot", id: "kimi-k2" })
+  })
+
+  it("keeps the session model when resuming with the profile already active", async () => {
+    // Same regression, via the no-op branch: marker already matches, so no auth
+    // switch happens — but the model must still not be overridden on resume.
+    setDefaultProfile("work")
+    const first = createHarness()
+    await first.startSession()
+    rememberProfileModel("work", { provider: "anthropic", id: "sonnet" })
+
+    const resumed = createHarness({
+      model: { provider: "moonshot", id: "kimi-k2" },
+      catalog: [{ provider: "anthropic", id: "sonnet" }],
+    })
+    await resumed.startSession("resume")
+
+    expect(resumed.model).toEqual({ provider: "moonshot", id: "kimi-k2" })
+  })
+
+  it("warns on resume when the session model's provider has no credentials under the new profile", async () => {
+    setDefaultProfile("personal")
+    const harness = createHarness({ model: { provider: "anthropic", id: "sonnet" } })
+
+    await harness.startSession("resume")
+
+    expect(activeAuth()).toEqual(PERSONAL_AUTH)
+    expect(harness.model).toEqual({ provider: "anthropic", id: "sonnet" })
+    expect(harness.notifications.some((n) => n.type === "warning")).toBe(true)
   })
 
   it("leaves the model alone when the remembered one is not in the catalog", async () => {
