@@ -10,12 +10,6 @@ import {
 import { basename, dirname, join, resolve, sep } from "node:path"
 import { getAuthDir } from "./profiles.js"
 
-/** Model remembered for a profile, so switching can restore it. */
-export interface StoredModel {
-  provider: string
-  id: string
-}
-
 /**
  * Directory→profile preferences, stored next to the credential files in
  * ~/.pi/agent/auth-profiles.json.
@@ -28,8 +22,6 @@ export interface AuthPreferences {
   default: string | null
   /** Absolute directory → profile name. Sparse: entries equal to the default are dropped. */
   byPath: Record<string, string>
-  /** Profile name → last model used while that profile was active. */
-  models: Record<string, StoredModel>
 }
 
 /** Where a resolved profile came from. */
@@ -46,7 +38,7 @@ const PREFERENCES_FILENAME = "auth-profiles.json"
 
 /** Fresh empty preferences. Must be a new object each time: callers mutate it. */
 function emptyPreferences(): AuthPreferences {
-  return { default: null, byPath: {}, models: {} }
+  return { default: null, byPath: {} }
 }
 
 /** Absolute path to the preferences file */
@@ -54,26 +46,11 @@ export function getPreferencesPath(): string {
   return join(getAuthDir(), PREFERENCES_FILENAME)
 }
 
-function isStoredModel(value: unknown): value is StoredModel {
-  if (typeof value !== "object" || value === null) return false
-  const candidate = value as Record<string, unknown>
-  return typeof candidate.provider === "string" && typeof candidate.id === "string"
-}
-
 function toStringRecord(value: unknown): Record<string, string> {
   if (typeof value !== "object" || value === null) return {}
   const result: Record<string, string> = {}
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
     if (typeof entry === "string" && entry.length > 0) result[key] = entry
-  }
-  return result
-}
-
-function toModelRecord(value: unknown): Record<string, StoredModel> {
-  if (typeof value !== "object" || value === null) return {}
-  const result: Record<string, StoredModel> = {}
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (isStoredModel(entry)) result[key] = { provider: entry.provider, id: entry.id }
   }
   return result
 }
@@ -91,7 +68,6 @@ export function readPreferences(): AuthPreferences {
     return {
       default: typeof data.default === "string" && data.default.length > 0 ? data.default : null,
       byPath: toStringRecord(data.byPath),
-      models: toModelRecord(data.models),
     }
   } catch {
     return emptyPreferences()
@@ -226,30 +202,15 @@ export function forgetPathProfile(dir: string): boolean {
   return true
 }
 
-/** Model last used while a profile was active */
-export function getProfileModel(name: string): StoredModel | null {
-  return readPreferences().models[name] ?? null
-}
 
-/** Remember (or forget, with null) the model used with a profile */
-export function rememberProfileModel(name: string, model: StoredModel | null): void {
-  update((preferences) => {
-    if (model) {
-      preferences.models[name] = model
-    } else {
-      delete preferences.models[name]
-    }
-  })
-}
 
-/** Remove every trace of a profile: default, directory mappings, model memory. */
+/** Remove every trace of a profile: default and directory mappings. */
 export function forgetProfile(name: string): void {
   update((preferences) => {
     if (preferences.default === name) preferences.default = null
     for (const [dir, profile] of Object.entries(preferences.byPath)) {
       if (profile === name) delete preferences.byPath[dir]
     }
-    delete preferences.models[name]
   })
 }
 

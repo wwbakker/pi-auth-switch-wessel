@@ -17,12 +17,10 @@ import {
   forgetProfile,
   getDefaultProfile,
   getPreferencesPath,
-  getProfileModel,
   listPathMappings,
   normalizeDir,
   readPreferences,
   rememberPathProfile,
-  rememberProfileModel,
   resolveProfileForPath,
   setDefaultProfile,
   writePreferences,
@@ -43,39 +41,40 @@ afterAll(() => {
 
 describe("readPreferences", () => {
   it("returns empty preferences when the file is missing", () => {
-    expect(readPreferences()).toEqual({ default: null, byPath: {}, models: {} })
+    expect(readPreferences()).toEqual({ default: null, byPath: {} })
   })
 
   it("returns empty preferences for malformed JSON instead of throwing", () => {
     writeFileSync(getPreferencesPath(), "not json")
-    expect(readPreferences()).toEqual({ default: null, byPath: {}, models: {} })
+    expect(readPreferences()).toEqual({ default: null, byPath: {} })
   })
 
-  it("drops entries with unexpected shapes", () => {
+  it("drops entries with unexpected shapes and ignores removed fields", () => {
     writeFileSync(
       getPreferencesPath(),
       JSON.stringify({
         default: 42,
         byPath: { "/a": "work", "/b": 7, "/c": "" },
-        models: { work: { provider: "anthropic", id: "sonnet" }, bad: { provider: "x" } },
+        // "models" was the per-profile model memory removed in 0.4; files
+        // written by older versions must still read cleanly.
+        models: { work: { provider: "anthropic", id: "sonnet" } },
       })
     )
     expect(readPreferences()).toEqual({
       default: null,
       byPath: { "/a": "work" },
-      models: { work: { provider: "anthropic", id: "sonnet" } },
     })
   })
 })
 
 describe("writePreferences", () => {
   it("writes owner-only permissions", () => {
-    writePreferences({ default: "work", byPath: {}, models: {} })
+    writePreferences({ default: "work", byPath: {} })
     expect(statSync(getPreferencesPath()).mode & 0o777).toBe(0o600)
   })
 
   it("leaves no temp file behind", () => {
-    writePreferences({ default: "work", byPath: {}, models: {} })
+    writePreferences({ default: "work", byPath: {} })
     const leftovers = readFileSync(getPreferencesPath(), "utf-8")
     expect(JSON.parse(leftovers).default).toBe("work")
   })
@@ -208,37 +207,16 @@ describe("forgetPathProfile", () => {
   })
 })
 
-describe("profile model memory", () => {
-  it("is null until remembered", () => {
-    expect(getProfileModel("work")).toBe(null)
-  })
-
-  it("round-trips a model", () => {
-    rememberProfileModel("work", { provider: "anthropic", id: "claude-sonnet" })
-    expect(getProfileModel("work")).toEqual({ provider: "anthropic", id: "claude-sonnet" })
-  })
-
-  it("can be forgotten", () => {
-    rememberProfileModel("work", { provider: "anthropic", id: "claude-sonnet" })
-    rememberProfileModel("work", null)
-    expect(getProfileModel("work")).toBe(null)
-  })
-})
-
 describe("forgetProfile", () => {
-  it("removes the default, mappings, and model memory for one profile", () => {
+  it("removes the default and mappings for one profile", () => {
     setDefaultProfile("work")
     rememberPathProfile(PROJECT, "work")
     rememberPathProfile(OTHER, "personal")
-    rememberProfileModel("work", { provider: "anthropic", id: "claude-sonnet" })
-    rememberProfileModel("personal", { provider: "openai", id: "gpt" })
 
     forgetProfile("work")
 
     expect(getDefaultProfile()).toBe(null)
     expect(listPathMappings()).toEqual([{ path: normalizeDir(OTHER), profile: "personal" }])
-    expect(getProfileModel("work")).toBe(null)
-    expect(getProfileModel("personal")).toEqual({ provider: "openai", id: "gpt" })
   })
 })
 

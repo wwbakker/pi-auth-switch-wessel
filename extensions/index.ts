@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionStartEvent } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { DynamicBorder } from "@earendil-works/pi-coding-agent"
 import { Container, type SelectItem, SelectList, Text } from "@earendil-works/pi-tui"
 import {
@@ -17,14 +17,11 @@ import {
   forgetPathProfile,
   forgetProfile,
   getDefaultProfile,
-  getProfileModel,
   listPathMappings,
   normalizeDir,
   rememberPathProfile,
-  rememberProfileModel,
   resolveProfileForPath,
   setDefaultProfile,
-  type StoredModel,
 } from "../src/preferences.js"
 
 function formatProviders(providers: string[]): string {
@@ -39,46 +36,18 @@ function emitAuthProfileChanged(
   pi.events.emit("auth-profile:changed", { name, providers })
 }
 
-function currentModel(ctx: ExtensionContext): StoredModel | null {
-  const model = ctx.model
-  return model ? { provider: model.provider, id: model.id } : null
-}
-
 /**
- * Remember which model was in use for the profile we are leaving, so that
- * switching back to it can restore the model as well as the credentials.
+ * Warn when the active model's provider has no credentials in the profile now
+ * in effect. The check is by auth.json keys, so a model fed purely from an
+ * environment variable looks unsupported — the wording reflects that.
  */
-function rememberOutgoingModel(ctx: ExtensionContext): void {
-  const active = getActiveProfile()
-  const model = currentModel(ctx)
-  if (active && model) rememberProfileModel(active, model)
-}
-
-/**
- * Restore the model remembered for a profile, if it is still in the catalog.
- * Returns the model id when it was applied.
- *
- * Only used for fresh sessions and explicit switches: a resumed or forked
- * session brings its own model from the session file, and that always wins.
- */
-async function restoreModelForProfile(
-  name: string,
-  ctx: ExtensionContext,
-  pi: ExtensionAPI
-): Promise<string | null> {
-  const remembered = getProfileModel(name)
-  if (!remembered) return null
-
-  const current = currentModel(ctx)
-  if (current && current.provider === remembered.provider && current.id === remembered.id) {
-    return null
-  }
-
-  const model = ctx.modelRegistry.find(remembered.provider, remembered.id)
-  if (!model) return null
-
-  const applied = await pi.setModel(model)
-  return applied ? `${remembered.provider}/${remembered.id}` : null
+function warnIfModelUnsupported(providers: string[], ctx: ExtensionContext): void {
+  const currentProvider = ctx.model?.provider
+  if (!currentProvider || providers.includes(currentProvider)) return
+  ctx.ui.notify(
+    `Profile has no credentials for "${currentProvider}" (unless provided via environment). Use /model if requests fail.`,
+    "warning"
+  )
 }
 
 /**
@@ -92,8 +61,6 @@ async function switchToProfile(
   options: { remember: boolean } = { remember: true }
 ): Promise<void> {
   try {
-    rememberOutgoingModel(ctx)
-
     // pi no longer exposes AuthStorage to extensions; ModelRegistry is the
     // supported handle for re-resolving credentials after auth.json changes.
     const providers = await switchProfile(name, ctx.modelRegistry)
@@ -105,20 +72,7 @@ async function switchToProfile(
       `🔄 Switched to profile "${name}" (${formatProviders(providers)})${scope}`,
       "info"
     )
-
-    const restored = await restoreModelForProfile(name, ctx, pi)
-    if (restored) {
-      ctx.ui.notify(`Model restored to ${restored}`, "info")
-      return
-    }
-
-    const currentProvider = ctx.model?.provider
-    if (currentProvider && !providers.includes(currentProvider)) {
-      ctx.ui.notify(
-        `Current model uses "${currentProvider}", which this profile has no credentials for. Use /model to pick another model.`,
-        "warning"
-      )
-    }
+    warnIfModelUnsupported(providers, ctx)
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err)
     ctx.ui.notify(`Failed to switch profile: ${message}`, "error")
@@ -205,18 +159,11 @@ async function showAuthSelector(ctx: ExtensionCommandContext, pi: ExtensionAPI):
 
 /**
  * Apply the profile this directory should use. Runs on every session start and
- * is deliberately quiet when there is nothing to do.
- *
- * Resumed and forked sessions carry their own model from the session file, so
- * for those the remembered per-profile model is never applied — only a warning
- * when the session model's provider has no credentials under the new profile.
+ * is deliberately quiet when there is nothing to do. It never changes the
+ * model: when the session model's provider has no credentials under the
+ * profile now in effect, it warns instead.
  */
-async function applyProfileForCwd(
-  ctx: ExtensionContext,
-  pi: ExtensionAPI,
-  reason: SessionStartEvent["reason"]
-): Promise<void> {
-  const mayRestoreModel = reason !== "resume" && reason !== "fork"
+async function applyProfileForCwd(ctx: ExtensionContext, pi: ExtensionAPI): Promise<void> {
   const resolved = resolveProfileForPath(ctx.cwd)
   const target = resolved.profile
   if (!target) return
@@ -231,31 +178,14 @@ async function applyProfileForCwd(
 
   // The active-profile marker records what is currently in auth.json, so a
   // matching marker means there is nothing to switch.
-  if (getActiveProfile() === target) {
-    if (mayRestoreModel) await restoreModelForProfile(target, ctx, pi)
-    return
-  }
+  if (getActiveProfile() === target) return
 
   try {
-    rememberOutgoingModel(ctx)
     const providers = await switchProfile(target, ctx.modelRegistry)
     emitAuthProfileChanged(pi, target, providers)
     const scope = resolved.source === "default" ? "default" : "this directory"
     ctx.ui.notify(`🔄 Auth profile "${target}" (${scope}): ${formatProviders(providers)}`, "info")
-
-    if (mayRestoreModel) {
-      const restored = await restoreModelForProfile(target, ctx, pi)
-      if (restored) ctx.ui.notify(`Model restored to ${restored}`, "info")
-      return
-    }
-
-    const currentProvider = ctx.model?.provider
-    if (currentProvider && !providers.includes(currentProvider)) {
-      ctx.ui.notify(
-        `Current model uses "${currentProvider}", which this profile has no credentials for. Use /model to pick another model.`,
-        "warning"
-      )
-    }
+    warnIfModelUnsupported(providers, ctx)
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err)
     ctx.ui.notify(`Failed to apply auth profile "${target}": ${message}`, "error")
@@ -264,8 +194,8 @@ async function applyProfileForCwd(
 
 export default function (pi: ExtensionAPI) {
   // ── Startup: use the profile this directory was last switched to ──
-  pi.on("session_start", async (event, ctx) => {
-    await applyProfileForCwd(ctx, pi, event.reason)
+  pi.on("session_start", async (_event, ctx) => {
+    await applyProfileForCwd(ctx, pi)
   })
 
   // ── /auth-save <name> ─────────────────────────────────────────────
@@ -467,8 +397,8 @@ export default function (pi: ExtensionAPI) {
       try {
         const wasActive = getActiveProfile() === name
         deleteProfile(name)
-        // Drop the default, directory mappings, and model memory for the profile
-        // so no session start tries to apply a profile that no longer exists.
+        // Drop the default and directory mappings for the profile so no
+        // session start tries to apply a profile that no longer exists.
         forgetProfile(name)
         if (wasActive) {
           emitAuthProfileChanged(pi, null, [])

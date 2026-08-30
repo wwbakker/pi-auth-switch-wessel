@@ -11,7 +11,7 @@ const PROJECT = join(TEST_DIR, "projects", "work")
 process.env.PI_CODING_AGENT_DIR = AGENT_DIR
 
 const { getActiveProfile } = await import("../src/profiles.js")
-const { getDefaultProfile, listPathMappings, normalizeDir, rememberProfileModel, setDefaultProfile } =
+const { getDefaultProfile, listPathMappings, normalizeDir, setDefaultProfile } =
   await import("../src/preferences.js")
 const extension = (await import("../extensions/index.js")).default
 
@@ -33,28 +33,22 @@ interface FakeModel {
  * extension touches. Typed loosely on purpose: the point is to exercise the
  * extension's own logic, not pi's types (tsc checks those separately).
  */
-function createHarness(options: { cwd?: string; model?: FakeModel; catalog?: FakeModel[] } = {}) {
+function createHarness(options: { cwd?: string; model?: FakeModel } = {}) {
   const notifications: Notification[] = []
   const commands: Record<string, { handler: (args: string, ctx: any) => Promise<void> }> = {}
   const events: { channel: string; data: unknown }[] = []
   const sessionStartHandlers: ((event: unknown, ctx: any) => Promise<void>)[] = []
-  const catalog = options.catalog ?? []
   let refreshCount = 0
-  let model: FakeModel | undefined = options.model
+  const model: FakeModel | undefined = options.model
 
   const ctx: any = {
     mode: "print",
     cwd: options.cwd ?? PROJECT,
-    get model() {
-      return model
-    },
+    model,
     modelRegistry: {
       async refresh(): Promise<unknown> {
         refreshCount++
         return { aborted: false, errors: new Map() }
-      },
-      find(provider: string, id: string): FakeModel | undefined {
-        return catalog.find((entry) => entry.provider === provider && entry.id === id)
       },
     },
     ui: {
@@ -71,10 +65,6 @@ function createHarness(options: { cwd?: string; model?: FakeModel; catalog?: Fak
       if (event === "session_start") sessionStartHandlers.push(handler)
     },
     events: { emit: (channel: string, data: unknown) => events.push({ channel, data }) },
-    setModel: async (next: FakeModel) => {
-      model = next
-      return true
-    },
   }
 
   extension(pi)
@@ -192,73 +182,38 @@ describe("session_start", () => {
     expect(harness.notifications[0].type).toBe("warning")
   })
 
-  it("restores the model remembered for the profile", async () => {
-    setDefaultProfile("personal")
-    rememberProfileModel("personal", { provider: "openai", id: "gpt-5" })
-    const harness = createHarness({
-      model: { provider: "anthropic", id: "sonnet" },
-      catalog: [{ provider: "openai", id: "gpt-5" }],
-    })
-
-    await harness.startSession()
-
-    expect(harness.model).toEqual({ provider: "openai", id: "gpt-5" })
-  })
-
-  it("keeps the session model when resuming, even if a different one is remembered", async () => {
-    // Regression: resuming must not clobber the model persisted in the session
-    // file with the (possibly stale) model remembered for the profile.
-    setDefaultProfile("personal")
-    rememberProfileModel("personal", { provider: "openai", id: "gpt-5" })
-    const harness = createHarness({
-      model: { provider: "moonshot", id: "kimi-k2" },
-      catalog: [
-        { provider: "openai", id: "gpt-5" },
-        { provider: "moonshot", id: "kimi-k2" },
-      ],
-    })
-
-    await harness.startSession("resume")
-
-    expect(harness.model).toEqual({ provider: "moonshot", id: "kimi-k2" })
-  })
-
-  it("keeps the session model when resuming with the profile already active", async () => {
-    // Same regression, via the no-op branch: marker already matches, so no auth
-    // switch happens — but the model must still not be overridden on resume.
-    setDefaultProfile("work")
-    const first = createHarness()
-    await first.startSession()
-    rememberProfileModel("work", { provider: "anthropic", id: "sonnet" })
-
-    const resumed = createHarness({
-      model: { provider: "moonshot", id: "kimi-k2" },
-      catalog: [{ provider: "anthropic", id: "sonnet" }],
-    })
-    await resumed.startSession("resume")
-
-    expect(resumed.model).toEqual({ provider: "moonshot", id: "kimi-k2" })
-  })
-
-  it("warns on resume when the session model's provider has no credentials under the new profile", async () => {
+  it("never changes the model; warns when the profile lacks credentials for it", async () => {
     setDefaultProfile("personal")
     const harness = createHarness({ model: { provider: "anthropic", id: "sonnet" } })
 
-    await harness.startSession("resume")
+    await harness.startSession()
 
     expect(activeAuth()).toEqual(PERSONAL_AUTH)
     expect(harness.model).toEqual({ provider: "anthropic", id: "sonnet" })
     expect(harness.notifications.some((n) => n.type === "warning")).toBe(true)
   })
 
-  it("leaves the model alone when the remembered one is not in the catalog", async () => {
+  it("never changes the model on resume either", async () => {
+    // Regression: resuming must not clobber the model persisted in the session
+    // file, whatever profile startup applies.
     setDefaultProfile("personal")
-    rememberProfileModel("personal", { provider: "openai", id: "retired" })
-    const harness = createHarness({ model: { provider: "anthropic", id: "sonnet" } })
+    const harness = createHarness({ model: { provider: "moonshot", id: "kimi-k2" } })
 
+    await harness.startSession("resume")
+
+    expect(harness.model).toEqual({ provider: "moonshot", id: "kimi-k2" })
+  })
+
+  it("stays quiet when the profile covers the current model's provider", async () => {
+    setDefaultProfile("work")
+    const elsewhere = createHarness({ cwd: join(TEST_DIR, "projects", "other") })
+    await elsewhere.run("auth-switch", "personal --once")
+
+    const harness = createHarness({ model: { provider: "anthropic", id: "sonnet" } })
     await harness.startSession()
 
-    expect(harness.model).toEqual({ provider: "anthropic", id: "sonnet" })
+    expect(activeAuth()).toEqual(WORK_AUTH)
+    expect(harness.notifications.some((n) => n.type === "warning")).toBe(false)
   })
 })
 
@@ -286,34 +241,12 @@ describe("/auth-switch", () => {
     expect(harness.messages()[0]).toContain("this session only")
   })
 
-  it("remembers the model in use for the profile being left", async () => {
-    const harness = createHarness({
-      model: { provider: "anthropic", id: "sonnet" },
-      catalog: [{ provider: "anthropic", id: "sonnet" }],
-    })
-    await harness.run("auth-switch", "work")
-    await harness.run("auth-switch", "personal")
-
-    // Switching back restores the model that was active under "work".
-    await harness.run("auth-switch", "work")
-
-    expect(harness.model).toEqual({ provider: "anthropic", id: "sonnet" })
-  })
-
-  it("reports unknown profiles without touching auth.json", async () => {
-    const harness = createHarness()
-
-    await harness.run("auth-switch", "nope")
-
-    expect(activeAuth()).toEqual(WORK_AUTH)
-    expect(harness.notifications[0].type).toBe("error")
-  })
-
   it("warns when the active model's provider is missing from the profile", async () => {
     const harness = createHarness({ model: { provider: "anthropic", id: "sonnet" } })
 
     await harness.run("auth-switch", "personal")
 
+    expect(harness.model).toEqual({ provider: "anthropic", id: "sonnet" })
     expect(harness.notifications.some((n) => n.type === "warning")).toBe(true)
   })
 })

@@ -66,7 +66,7 @@ Shows every profile with its providers, which one is active, which is the defaul
 /auth-delete work
 ```
 
-Removes the profile file after confirmation, plus any default, directory mapping, or model memory that pointed at it.
+Removes the profile file after confirmation, plus any default or directory mapping that pointed at it.
 
 ## Per-directory profiles
 
@@ -85,7 +85,7 @@ Resolution order for a directory:
 3. the default profile,
 4. otherwise: leave the current credentials alone.
 
-The extension also remembers which model you were using under each profile and restores it when switching back and when starting a *fresh* session, provided the model is still in the catalog. Resumed and forked sessions keep the model stored in the session file — the remembered model never overrides it; you only get a warning when that model's provider has no credentials under the profile now in effect.
+The extension never changes the model by itself. When the active model's provider has no credentials in the profile now in effect, you get a warning so you can pick another one with `/model`. (The check is by `auth.json` keys, so a model fed purely from an environment variable looks unsupported — the warning says so.)
 
 ## How it works
 
@@ -95,7 +95,7 @@ The extension also remembers which model you were using under each profile and r
 ├── auth.json.work         ← saved profile
 ├── auth.json.personal     ← saved profile
 ├── .auth-profile          ← name of the profile currently in auth.json
-├── auth-profiles.json     ← default, directory mappings, model memory
+├── auth-profiles.json     ← default and directory mappings
 └── ...
 ```
 
@@ -104,7 +104,7 @@ Profiles are full copies of `auth.json`. Switching writes the profile over `auth
 pi's `AuthStorage` re-reads `auth.json` by itself whenever the file revision changes, so no explicit `reload()` exists (or is needed) any more. What does need the nudge is the composed provider/availability snapshot, which `ModelRegistry.refresh()` rebuilds.
 
 - **Same provider, different accounts** (e.g., two Anthropic subscriptions): seamless switch, session continues.
-- **Different providers** (e.g., Anthropic → OpenAI): auth switches, the remembered model for that profile is restored if possible, and otherwise you get a warning to pick a model with `/model`.
+- **Different providers** (e.g., Anthropic → OpenAI): auth switches and you get a warning if the active model's provider has no credentials in the new profile; use `/model` to pick one that does.
 
 `auth-profiles.json` lives in the agent directory, never in the project, so a repository you clone cannot nominate which credentials pi should use. Directory keys are stored as real paths (symlinks resolved), which is how pi reports `ctx.cwd`.
 
